@@ -273,7 +273,8 @@ impl Db {
         if path.file_name().and_then(|n| n.to_str()) == Some(FILE_NAME) && !path.exists() {
             if let Some(parent) = path.parent() {
                 let legacy = parent.join(LEGACY_FILE_NAME);
-                if legacy.exists() {
+                // legacy 名可能被物理封堵成同名目录（no-birth clamp）；目录不是库，跳过接管。
+                if legacy.is_file() {
                     for suffix in ["", "-wal", "-shm"] {
                         let _ = std::fs::rename(
                             parent.join(format!("{LEGACY_FILE_NAME}{suffix}")),
