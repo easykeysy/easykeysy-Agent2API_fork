@@ -176,6 +176,16 @@ fn build_conn(conn: &Connection, exported_at: i64) -> Result<Snapshot, String> {
             kv.insert(key, value);
         }
     }
+    // fork（kv.json 后端）：非保留键（网关配置）的运行期真相在 kv.json。
+    // 文件赢：同键既有库行（旧版本残留）也被文件值覆盖。
+    for (key, value) in crate::server::core::kv_store::read_all() {
+        if !is_synced_kv_key(&key) {
+            continue;
+        }
+        if let Ok(text) = serde_json::to_string(&value) {
+            kv.insert(key, text);
+        }
+    }
 
     Ok(Snapshot {
         format: SNAPSHOT_FORMAT.to_string(),
@@ -317,7 +327,17 @@ pub(crate) fn apply(
     }));
     db.invalidate_accounts();
     match applied {
-        Some(Ok(result)) => Ok(result),
+        Some(Ok((applied_value, file_config))) => {
+            // fork：配置落 kv.json（put_all 原子写），再基于已提交的库 +
+            // 已更新的文件重算内容哈希（build_conn 读文件后端，口径与构建一致）。
+            crate::server::core::kv_store::put_all(&file_config);
+            let content_hash = db
+                .with(|conn| build_conn(conn, snapshot.exported_at).ok())
+                .flatten()
+                .ok_or_else(|| "数据库连接不可用，无法计算同步哈希".to_string())?
+                .content_hash(key)?;
+            Ok((applied_value, content_hash))
+        }
         Some(Err(error)) => {
             crate::server::config::try_reload_from_db();
             Err(error)
@@ -333,7 +353,7 @@ fn apply_conn(
     conn: &mut Connection,
     snapshot: &Snapshot,
     key: Option<&[u8; 32]>,
-) -> Result<(Value, String), String> {
+) -> Result<(Value, serde_json::Map<String, Value>), String> {
     let tx = conn
         .transaction()
         .map_err(|error| format!("开启同步应用事务失败: {error}"))?;
@@ -378,26 +398,32 @@ fn apply_conn(
         tx.execute("DELETE FROM kv WHERE key = ?1", rusqlite::params![key])
             .map_err(|error| format!("删除配置项 {key} 失败: {error}"))?;
     }
+    // fork（kv.json 后端）：非保留键（网关配置）落文件后端，保留键仍写库。
+    let mut file_config = serde_json::Map::new();
     for (key, value) in &snapshot.kv {
         // 快照里若混进了本机专属键（旧版本写的 / 手改的），一律忽略：
         // 应用侧与构建侧必须是同一口径，否则下载会改掉本机的日志目录。
         if !is_synced_kv_key(key) {
             continue;
         }
-        tx.execute(
-            "INSERT INTO kv (key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            rusqlite::params![key, value],
-        )
-        .map_err(|error| format!("写入配置项 {key} 失败: {error}"))?;
+        if schema::is_reserved(key) {
+            tx.execute(
+                "INSERT INTO kv (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                rusqlite::params![key, value],
+            )
+            .map_err(|error| format!("写入配置项 {key} 失败: {error}"))?;
+        } else if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(value) {
+            file_config.insert(key.clone(), parsed);
+        }
     }
     applied.insert("kv".to_string(), json!(snapshot.kv.len()));
 
-    // 在同一事务中读取实际恢复结果，避免把恢复后并发写入误记成已同步。
-    let content_hash = build_conn(&tx, snapshot.exported_at)?.content_hash(key)?;
     tx.commit()
         .map_err(|error| format!("提交同步应用事务失败: {error}"))?;
-    Ok((Value::Object(applied), content_hash))
+    // fork：库事务提交后把收集到的配置键交给调用方（apply）落 kv.json；
+    // 内容哈希在 apply 里基于已提交的库 + 已更新的文件重算。
+    Ok((Value::Object(applied), file_config))
 }
 
 fn insert_row(

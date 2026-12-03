@@ -59,13 +59,13 @@ pub(crate) fn migrate(store: &AccountStore, expected: &str) -> Result<(), String
     global.excluded_accounts.clear();
     let serialized = serde_json::to_value(&profiles).map_err(|error| error.to_string())?;
     // 账号禁用与旧名单清除必须一起提交，不能出现放开路由但尚未禁用账号的中间态。
+    // fork（kv.json 后端）：routingProfiles 落文件后端，库里只留账号更新。
     store.with_conn_mut(&guard, |conn| {
         let tx = conn.transaction()?;
         for account in &disabled { sql::update_in_place(&tx, account)?; }
-        tx.execute("INSERT INTO kv(key,value) VALUES('routingProfiles',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            rusqlite::params![serialized.to_string()])?;
         tx.commit()
     }).map_err(|error| error.message)?;
+    crate::server::core::kv_store::set_text("routingProfiles", &serialized.to_string());
     next.raw.insert(config::KEY_ROUTING_PROFILES.into(), serialized);
     next.routing_profiles = Arc::new(profiles);
     crate::server::core::providers::catalog::invalidate();

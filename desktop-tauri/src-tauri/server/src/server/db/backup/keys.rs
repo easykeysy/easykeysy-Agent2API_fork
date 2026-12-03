@@ -302,23 +302,32 @@ fn transform(conn: &Connection, source: &BackupKeys, rewrite: bool) -> Result<us
         "panelCaptcha",
         "cloudSync",
     ] {
-        let text: Option<String> = conn
-            .query_row("SELECT value FROM kv WHERE key=?1", [name], |row| {
+        // fork（kv.json 后端）：非保留键（网关配置）从文件后端读写，保留键仍在库里。
+        let file_backed = !crate::server::db::schema::is_reserved(name);
+        let text: Option<String> = if file_backed {
+            crate::server::core::kv_store::get_text(name)
+        } else {
+            conn.query_row("SELECT value FROM kv WHERE key=?1", [name], |row| {
                 row.get(0)
             })
             .optional()
-            .map_err(|error| format!("读取加密配置失败: {error}"))?;
+            .map_err(|error| format!("读取加密配置失败: {error}"))?
+        };
         let Some(text) = text else { continue };
         let mut value: Value =
             serde_json::from_str(&text).map_err(|_| format!("配置项 {name} 格式异常"))?;
         transform.config(name, &mut value)?;
         if rewrite {
             let serialized = serde_json::to_string(&value).map_err(|_| "序列化加密配置失败")?;
-            conn.execute(
-                "UPDATE kv SET value=?1 WHERE key=?2",
-                params![serialized, name],
-            )
-            .map_err(|error| format!("迁移加密配置失败: {error}"))?;
+            if file_backed {
+                crate::server::core::kv_store::set_text(name, &serialized);
+            } else {
+                conn.execute(
+                    "UPDATE kv SET value=?1 WHERE key=?2",
+                    params![serialized, name],
+                )
+                .map_err(|error| format!("迁移加密配置失败: {error}"))?;
+            }
         }
     }
     let has_task_jobs: bool = conn

@@ -88,17 +88,21 @@ pub fn save_workspace(
     else { profiles.models.remove(model); }
     let serialized = serde_json::to_value(&profiles).map_err(|error| error.to_string())?;
     next.raw.insert("routingProfiles".into(), serialized.clone());
+    // fork（kv.json 后端）：配置键写文件后端，不再写 kv 表；库里只留账号排序。
+    // 先提交库事务（失败则文件不动），再落 kv.json（put_all 原子写）。
     store.with_conn_mut(&guard, |conn| {
         let tx = conn.transaction()?;
-        tx.execute("INSERT INTO kv(key,value) VALUES('routingProfiles',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rusqlite::params![serialized.to_string()])?;
         if model.is_empty() {
-            for key in [super::KEY_ROUTING_STRATEGY, super::KEY_ROUTING_STICKY, super::KEY_ROUTING_PRIORITY] {
-                if let Some(value) = next.raw.get(key) { tx.execute("INSERT INTO kv(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rusqlite::params![key, value.to_string()])?; }
-            }
             crate::server::core::account_store::sql::apply_priorities(&tx, &priorities)?;
         }
         tx.commit()
     }).map_err(|error| error.to_string())?;
+    crate::server::core::kv_store::set_text("routingProfiles", &serialized.to_string());
+    if model.is_empty() {
+        for key in [super::KEY_ROUTING_STRATEGY, super::KEY_ROUTING_STICKY, super::KEY_ROUTING_PRIORITY] {
+            if let Some(value) = next.raw.get(key) { crate::server::core::kv_store::set_text(key, &value.to_string()); }
+        }
+    }
     next.routing_profiles = Arc::new(profiles);
     crate::server::core::providers::catalog::invalidate();
     *CONFIG.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(next);

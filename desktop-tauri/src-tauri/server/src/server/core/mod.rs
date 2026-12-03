@@ -104,6 +104,8 @@ pub mod growth_scheduler;
 pub mod import_ccswitch;
 pub mod key_scope;
 pub mod key_usage;
+// fork 接线：kv.json 文件后端（配置存储，见 config::sql 与 LAW 模块文档）
+pub mod kv_store;
 pub mod legacy_api_key;
 pub mod limiter;
 pub mod local_direct;
