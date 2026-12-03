@@ -19,9 +19,11 @@ name: Build desktop binaries (Windows portable + Linux AppImage)
 #                                                 workflow-artifact only)
 #   agent2api-desktop-linux-x86_64.AppImage     - Linux AppImage
 #   SHA256SUMS.txt                              - SHA-256 checksums of both
-# Pattern: <product>-desktop-<os>-<arch>[-portable].<ext>. The version lives in
-# the release tag, not the asset names; the release job cross-checks that the
-# resolved tag carries the version built from desktop-tauri/package.json.
+# Pattern: <product>-desktop-<os>-<arch>[-portable].<ext>. The version, the
+# hardcoded `fork` token, the compiling branch's name, and the release counter
+# live in the release tag (LAW-17.2: desktop-v<version>-fork.<branch>.N,
+# N=1 single-use per version); the release job cross-checks the tag against
+# the version built from desktop-tauri/package.json.
 #
 # Publishing behavior:
 # - push of a tag matching v* -> builds and uploads produced outputs to that
@@ -40,7 +42,7 @@ on:
         required: false
         default: "english-first"
       release_tag:
-        description: "Optional tag to publish successful binaries to (e.g. v3.6.2-beta.2-fork.1). Leave empty to auto-derive v{version}-fork.{N+1}."
+        description: "Optional tag to publish successful binaries to (e.g. desktop-v3.6.2-beta.2-fork.english-first.2). Leave empty to auto-derive desktop-v{version}-fork.{branch}.{N+1}."
         required: false
         default: ""
       publish:
@@ -377,51 +379,72 @@ jobs:
         with:
           path: artifacts
 
-      - name: Resolve release tag (version cross-check)
+      - name: Resolve release tag (branch + version cross-check)
         id: release
         run: |
           set -euo pipefail
           publish="${{ github.event.inputs.publish || 'true' }}"
+          # LAW-17.2: the tag embeds the compiling branch's own name between
+          # the hardcoded `fork` token and the counter.
+          branch="${{ github.event.inputs.ref || github.ref_name }}"
+          branch="${branch//\//-}"   # `/` is not tag-safe
+          if [[ ! "$branch" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "::error::compiling branch name '$branch' is not tag-safe"
+            exit 1
+          fi
+          version=$(node -p "require('./desktop-tauri/package.json').version")
           tag=""
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             tag="${GITHUB_REF_NAME}"
           elif [[ "$publish" == "true" ]]; then
             tag="${{ github.event.inputs.release_tag || '' }}"
-            if [[ -z "$tag" ]]; then
-              # No explicit tag: auto-derive v{version}-fork.{N+1} from the
-              # highest existing fork tag so every dispatch lands its binaries
-              # on the Releases page.
-              version=$(node -p "require('./desktop-tauri/package.json').version")
+            if [[ -n "$tag" ]]; then
+              # An explicitly requested tag must already carry the same
+              # branch segment we are compiling from.
+              case "$tag" in
+                desktop-v*"-fork.${branch}.") ;;
+                *) echo "::error::release_tag '$tag' does not follow LAW-17.2 form desktop-v<version>-fork.${branch}.N"
+                   exit 1 ;;
+              esac
+            else
+              # Auto-derive desktop-v{version}-fork.{branch}.{N+1}. The
+              # counter is monotonic PER VERSION across every tag form
+              # (branch-embedded and legacy plain fork.N): N=1 is single-use
+              # and once burned is never re-issued for the same version.
               prefix="v${version}-fork."
               tags=$(git ls-remote --tags origin "${prefix}*") || { echo "::error::git ls-remote failed while deriving the release tag"; exit 1; }
               max=0
               while read -r t; do
-                n="${t#"$prefix"}"
-                if [[ "$n" =~ ^[0-9]+$ ]] && (( 10#$n > max )); then
-                  max=$n
-                fi
-              done < <(printf '%s\n' "$tags" | sed 's#.*refs/tags/##' | grep -vF '^{}')
-              tag="${prefix}$((max + 1))"
-              echo "Auto-derived release tag: $tag"
+                t="${t#*refs/tags/}"; t="${t%^{}}"
+                case "$t" in
+                  "${prefix}${branch}.") n="${t#"${prefix}${branch}."}" ;;
+                  "${prefix}")           n="${t#"${prefix}"}" ;;   # legacy plain form
+                  *) continue ;;
+                esac
+                [[ "$n" =~ ^[0-9]+$ ]] || continue
+                (( 10#$n > max )) && max=$((10#$n))
+              done < <(printf '%s\n' "$tags")
+              tag="${prefix}${branch}.$((max + 1))"
+              echo "Auto-derived release tag: $tag (N=$max already consumed for v${version}; N=1 is single-use)"
             fi
           fi
           if [[ -z "$tag" ]]; then
             echo "::error::No proper release tag resolved (ref: ${GITHUB_REF}); refusing to publish without one."
             exit 1
           fi
-          if [[ ! "$tag" =~ ^(desktop-)?v[0-9A-Za-z.+-]+$ ]]; then
-            echo "::error::Invalid release tag: $tag"
+          if [[ ! "$tag" =~ ^desktop-v[0-9A-Za-z.+-]+-fork\.[A-Za-z0-9][A-Za-z0-9._-]*\.[0-9]+$ ]]; then
+            echo "::error::Invalid release tag '$tag' (LAW-17.2: desktop-v<version>-fork.<branch>.N)"
             exit 1
           fi
           # Version cross-check guard: the release tag must carry the version
-          # that was actually built (same rule traycer_with_no_trace applies).
-          version=$(node -p "require('./desktop-tauri/package.json').version")
+          # that was actually built.
           case "$tag" in
             *"$version"*) ;;
             *) echo "::error::release tag '$tag' does not carry the built version '$version'"; exit 1 ;;
           esac
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
 
       - name: Collect and checksum the artifacts
         run: |
@@ -447,6 +470,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.release.outputs.tag }}
           VERSION: ${{ steps.release.outputs.version }}
+          BRANCH: ${{ steps.release.outputs.branch }}
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
@@ -455,7 +479,8 @@ jobs:
             (easykeysy/easykeysy-Agent2API_fork): kv.json is in charge of config; the
             database keeps its descriptive fork name and holds accounts + runtime only.
 
-            Tag ${TAG} carries the built version ${VERSION}.
+            Tag ${TAG} carries the built version ${VERSION}, the hardcoded fork token,
+            and the compiling branch (${BRANCH}).
 
             Artifacts (unsigned):
 
@@ -471,6 +496,7 @@ jobs:
           notes="${notes//\${SHA}/${SHA}}"
           notes="${notes//\${TAG}/${TAG}}"
           notes="${notes//\${VERSION}/${VERSION}}"
+          notes="${notes//\${BRANCH}/${BRANCH}}"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
           else

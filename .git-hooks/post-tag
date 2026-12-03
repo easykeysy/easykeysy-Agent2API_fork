@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# post-tag: LAW-11.R2 - validate a newly created tag at creation time.
+# post-tag: LAW-17.2/LAW-17.6 - validate a newly created tag at creation time.
 # Same rules as pre-push; on failure the tag already exists, so remove it:
-#   git tag -d <tag>
+# git tag -d <tag>
 set -uo pipefail
 name="$1"
 
@@ -13,39 +13,80 @@ MODE="leave"
 
 up_sha() { awk -F '\t' -v n="$1" '$1 ~ /^#/ {next} $2 == n {print $1; exit}' "$MANIFEST"; }
 
+max_n_for_version() {
+  local version="$1" t k m=0
+  for t in $(git tag --list "v${version}-fork.*"); do
+    [ "$t" = "$name" ] && continue
+    k="${t##*-fork.}"
+    case "$k" in ''|*[!0-9]*) continue ;; esac
+    [ "$k" -gt "$m" ] && m="$k"
+  done
+  for t in $(git tag --list "desktop-v${version}-fork.*"); do
+    [ "$t" = "$name" ] && continue
+    k="${t##*-fork.}"; k="${k##*.}"
+    case "$k" in ''|*[!0-9]*) continue ;; esac
+    [ "$k" -gt "$m" ] && m="$k"
+  done
+  echo "$m"
+}
+
 case "$name" in
-  *-fork.*)
-    base="${name%-fork.*}"
-    n="${name##*-fork.}"
-    case "$n" in ''|*[!0-9]*) echo "post-tag: LAW-11.R2: '$name' suffix must be numeric; delete with: git tag -d '$name'" >&2; exit 1 ;; esac
-    bsha=$(up_sha "$base")
-    if [ -z "$bsha" ]; then
-      echo "post-tag: LAW-11.R2: '$name' base '$base' is not a known upstream tag; delete with: git tag -d '$name'" >&2
+  desktop-v*-fork.*.*)
+    base="${name%%-fork.*}"
+    version="${base#desktop-v}"
+    rest="${name#*-fork.}"
+    branch="${rest%.*}"
+    n="${rest##*.}"
+    case "$n" in ''|*[!0-9]*) echo "post-tag: LAW-17.2: '$name' counter must be numeric; delete with: git tag -d '$name'" >&2; exit 1 ;; esac
+    case "$branch" in ''|*[!A-Za-z0-9._-]*) echo "post-tag: LAW-17.2: '$name' branch segment '$branch' is not tag-safe; delete with: git tag -d '$name'" >&2; exit 1 ;; esac
+    max=$(max_n_for_version "$version")
+    if [ "$n" -ne "$((max + 1))" ]; then
+      echo "post-tag: LAW-17.6: '$name' must carry the next increment (expected $((max + 1)), got $n; N=1 is single-use, never re-issued); delete with: git tag -d '$name'" >&2
       exit 1
     fi
-    tgt=$(git rev-parse "refs/tags/$name^{commit}" 2>/dev/null)
-    if ! git merge-base --is-ancestor "$bsha" "$tgt" 2>/dev/null; then
-      echo "post-tag: LAW-11.R2: '$name' does not pin base '$base' ($bsha is not an ancestor of $tgt); delete with: git tag -d '$name'" >&2
-      exit 1
-    fi
-    max=0
-    for t in $(git tag --list "${base}-fork.*"); do
-      k="${t##*-fork.}"
-      case "$k" in ''|*[!0-9]*) continue ;; esac
-      [ "$k" -gt "$max" ] && max="$k"
+    for i in $(seq 1 $((n - 1))); do
+      git rev-parse -q --verify "refs/tags/v${version}-fork.$i" >/dev/null && continue
+      git rev-parse -q --verify "refs/tags/desktop-v${version}-fork.${branch}.$i" >/dev/null && continue
+      found=""
+      for t in $(git tag --list "desktop-v${version}-fork.*"); do
+        k="${t##*-fork.}"; k="${k##*.}"
+        [ "$k" = "$i" ] && { found=1; break; }
+      done
+      [ -n "$found" ] || { echo "post-tag: LAW-17.6: gap - release $i for v${version} missing before '$name'; delete with: git tag -d '$name'" >&2; exit 1; }
     done
-    if [ "$n" -ne "$max" ]; then
-      echo "post-tag: LAW-11.R2: '$name' must be '-fork.$max' (next increment); delete with: git tag -d '$name'" >&2
-      exit 1
-    fi
-    i=1
-    while [ "$i" -lt "$n" ]; do
-      git rev-parse -q --verify "refs/tags/${base}-fork.$i" >/dev/null || {
-        echo "post-tag: LAW-11.R2: gap - '${base}-fork.$i' missing; delete with: git tag -d '$name'" >&2
+    bsha=$(up_sha "v${version}")
+    if [ -n "$bsha" ]; then
+      tgt=$(git rev-parse "refs/tags/$name^{commit}" 2>/dev/null)
+      git merge-base --is-ancestor "$bsha" "$tgt" 2>/dev/null || {
+        echo "post-tag: LAW-11.R2: '$name' does not pin its upstream base (v${version} = $bsha is not an ancestor); delete with: git tag -d '$name'" >&2
         exit 1
       }
-      i=$((i + 1))
+    fi
+    ;;
+  v*-fork.*)
+    base="${name%-fork.*}"
+    version="${base#v}"
+    n="${name##*-fork.}"
+    case "$n" in ''|*[!0-9]*) echo "post-tag: LAW-17.2: '$name' counter must be numeric; delete with: git tag -d '$name'" >&2; exit 1 ;; esac
+    max=$(max_n_for_version "$version")
+    if [ "$n" -ne "$((max + 1))" ]; then
+      echo "post-tag: LAW-17.6: '$name' must be '-fork.$((max + 1))' (next increment; N=1 is single-use); delete with: git tag -d '$name'" >&2
+      exit 1
+    fi
+    for i in $(seq 1 $((n - 1))); do
+      git rev-parse -q --verify "refs/tags/v${version}-fork.$i" >/dev/null && continue
+      git rev-parse -q --verify "refs/tags/desktop-v${version}-fork.*.$i" >/dev/null && continue
+      echo "post-tag: LAW-17.6: gap - release $i for v${version} missing before '$name'; delete with: git tag -d '$name'" >&2
+      exit 1
     done
+    bsha=$(up_sha "v${version}")
+    if [ -n "$bsha" ]; then
+      tgt=$(git rev-parse "refs/tags/$name^{commit}" 2>/dev/null)
+      git merge-base --is-ancestor "$bsha" "$tgt" 2>/dev/null || {
+        echo "post-tag: LAW-11.R2: '$name' does not pin its upstream base; delete with: git tag -d '$name'" >&2
+        exit 1
+      }
+    fi
     ;;
 esac
 

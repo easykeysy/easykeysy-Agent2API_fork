@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
-# pre-push: LAW-11.R2 - fork release tags must (1) inherit an upstream base tag
-# name, (2) pin to that base (the upstream base commit is an ancestor of the
-# tag target), and (3) increment -fork.N sequentially, no gaps, no reuse.
-# Data: .git-hooks/upstream-tags.manifest  ("<upstream-commit-sha>\t<tagname>")
-# Mode: .git-hooks/tag-rules.env  (BARE_UPSTREAM_TAG_MODE=leave|repoint)
-# Regenerate the manifest at every base bump (LAW.md LAW-11.R3).
+# pre-push: LAW-17.2/LAW-17.6 (+ LAW-11.R2 lineage) - fork release tags must
+#   (1) follow desktop-v<version>-fork.<branch>.N (or the legacy plain
+#       v<version>-fork.N, which remains valid history),
+#   (2) carry the next sequential N for that version - no gaps, no reuse:
+#       N=1 is single-use; once burned it is never re-issued, and every
+#       i < N must already exist in SOME form for the same version,
+#   (3) pin the upstream base: the upstream release tag's commit (looked up
+#       in .git-hooks/upstream-tags.manifest) must be an ancestor of the tag
+#       target.
+# Mode: .git-hooks/tag-rules.env (BARE_UPSTREAM_TAG_MODE=leave|repoint)
+# Regenerate the manifests at every base bump (LAW-11.R3).
 set -uo pipefail
 
 fail() { echo "pre-push: $*" >&2; exit 1; }
@@ -19,6 +24,40 @@ zero=0000000000000000000000000000000000000000
 
 up_sha() { awk -F '\t' -v n="$1" '$1 ~ /^#/ {next} $2 == n {print $1; exit}' "$MANIFEST"; }
 
+# Max existing N for <version> across BOTH tag forms (excluding a tag named $skip).
+max_n_for_version() {
+  local version="$1" skip="$2" t k m=0
+  for t in $(git tag --list "v${version}-fork.*"); do
+    [ "$t" = "$skip" ] && continue
+    k="${t##*-fork.}"
+    case "$k" in ''|*[!0-9]*) continue ;; esac
+    [ "$k" -gt "$m" ] && m="$k"
+  done
+  for t in $(git tag --list "desktop-v${version}-fork.*"); do
+    [ "$t" = "$skip" ] && continue
+    k="${t##*-fork.}"; k="${k##*.}"   # tail is <branch>.<N>
+    case "$k" in ''|*[!0-9]*) continue ;; esac
+    [ "$k" -gt "$m" ] && m="$k"
+  done
+  echo "$m"
+}
+
+serialize() {
+  local version="$1" branch="$2" n="$3" name="$4" max i
+  max=$(max_n_for_version "$version" "$name")
+  [ "$n" -eq "$((max + 1))" ] || fail "LAW-17.6: '$name' must carry the next increment (expected $((max + 1)), got $n); N=1 is single-use and is never re-issued"
+  for i in $(seq 1 $((n - 1))); do
+    git rev-parse -q --verify "refs/tags/v${version}-fork.$i" >/dev/null \
+      || git rev-parse -q --verify "refs/tags/desktop-v${version}-fork.${branch}.$i" >/dev/null \
+      || { for t in $(git tag --list "desktop-v${version}-fork.*"); do
+             k="${t##*-fork.}"; k="${k##*.}"
+             [ "$k" = "$i" ] && break
+           done
+           case "${k:-}" in "$i") break ;; esac
+           fail "LAW-17.6: gap - release $i for v${version} missing before '$name'" ; }
+  done
+}
+
 while read -r lref lsha rref rsha; do
   [ -n "${lref:-}" ] || continue
   case "$lref" in refs/tags/*) ;; *) continue ;; esac
@@ -26,35 +65,28 @@ while read -r lref lsha rref rsha; do
   name="${lref#refs/tags/}"
 
   case "$name" in
-    *-fork.*)
-      base="${name%-fork.*}"
-      n="${name##*-fork.}"
-      case "$n" in ''|*[!0-9]*) fail "LAW-11.R2: '$name' suffix must be numeric" ;; esac
-      bsha=$(up_sha "$base")
-      [ -n "$bsha" ] || fail "LAW-11.R2: '$name' base '$base' is not a known upstream tag"
-      git merge-base --is-ancestor "$bsha" "$lsha" 2>/dev/null \
-        || fail "LAW-11.R2: '$name' does not pin its base '$base' ($bsha is not an ancestor of the tag target)"
-      max=0
-      for t in $(git tag --list "${base}-fork.*"); do
-        [ "$t" = "$name" ] && continue
-        k="${t##*-fork.}"
-        case "$k" in ''|*[!0-9]*) continue ;; esac
-        [ "$k" -gt "$max" ] && max="$k"
-      done
-      [ "$n" -eq "$((max + 1))" ] || fail "LAW-11.R2: '$name' must carry the next increment (expected -fork.$((max + 1)), got -fork.$n)"
-      i=1
-      while [ "$i" -lt "$n" ]; do
-        git rev-parse -q --verify "refs/tags/${base}-fork.$i" >/dev/null \
-          || fail "LAW-11.R2: gap - '${base}-fork.$i' missing before '$name'"
-        i=$((i + 1))
-      done
+    desktop-v*-fork.*.*)
+      # LAW-17.2 branch-embedded form: desktop-v<version>-fork.<branch>.<N>
+      base="${name%%-fork.*}"
+      version="${base#desktop-v}"
+      rest="${name#*-fork.}"
+      branch="${rest%.*}"
+      n="${rest##*.}"
+      case "$n" in ''|*[!0-9]*) fail "LAW-17.2: '$name' counter must be numeric (desktop-v<version>-fork.<branch>.N)" ;; esac
+      case "$branch" in ''|*[!0-9]*|*[!A-Za-z0-9._-]*) fail "LAW-17.2: '$name' branch segment '$branch' is not tag-safe" ;; esac
+      serialize "$version" "$branch" "$n" "$name"
+      bsha=$(up_sha "v${version}")
+      if [ -n "$bsha" ]; then
+        git merge-base --is-ancestor "$bsha" "$lsha" 2>/dev/null \
+          || fail "LAW-11.R2: '$name' does not pin its upstream base (v${version} = $bsha is not an ancestor of the tag target)"
+      fi
       case "$MODE" in
         repoint)
           ok=""
-          for t in $(git tag --list "${base}-fork.*"); do
+          for t in $(git tag --list "desktop-v${version}-fork.*"); do
             [ "$(git rev-parse "refs/tags/$t^{commit}" 2>/dev/null)" = "$lsha" ] && ok=1
           done
-          [ -n "$ok" ] || fail "LAW-11.R2: repoint mode requires a paired '${base}-fork.*' tag at the same commit"
+          [ -n "$ok" ] || fail "LAW-11.R2: repoint mode requires a paired 'desktop-v${version}-fork.*' tag at the same commit"
           ;;
         *)
           if git rev-parse -q --verify "refs/tags/$base" >/dev/null; then
@@ -63,6 +95,20 @@ while read -r lref lsha rref rsha; do
           fi
           ;;
       esac
+      ;;
+    v*-fork.*)
+      # Legacy plain form v<version>-fork.<N>: still serialized (same counter
+      # pool as the branch-embedded form); kept valid as history (additive-only discipline).
+      base="${name%-fork.*}"
+      version="${base#v}"
+      n="${name##*-fork.}"
+      case "$n" in ''|*[!0-9]*) fail "LAW-17.2: '$name' counter must be numeric" ;; esac
+      serialize "$version" "" "$n" "$name"
+      bsha=$(up_sha "v${version}")
+      if [ -n "$bsha" ]; then
+        git merge-base --is-ancestor "$bsha" "$lsha" 2>/dev/null \
+          || fail "LAW-11.R2: '$name' does not pin its upstream base (v${version} = $bsha is not an ancestor of the tag target)"
+      fi
       ;;
     *)
       bsha=$(up_sha "$name")
