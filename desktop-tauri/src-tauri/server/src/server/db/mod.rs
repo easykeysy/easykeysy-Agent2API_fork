@@ -187,7 +187,15 @@ pub(crate) fn with_reentrancy_fallback_mode<T>(f: impl FnOnce() -> T) -> T {
 /// 路径由 `config::config_dir()` 派生，本模块不自己去查 home 目录。
 /// （接入本库的五个 store —— 账号、事件日志、请求统计、调试报文、脱敏词表 ——
 /// 改造后都不再有自己的文件名，它们的数据都在本库的各张表里。）
-pub const FILE_NAME: &str = "agent2api.db";
+/// fork：文件名本身就是告示牌 —— 这个 `.db` **不是** upstream 部署的那一份：
+/// 配置与网关 Key 都在 `kv.json`（".json is in charge"），本库只剩账号、运行数据
+/// 与各模块保留状态（比 upstream 的库小得多）。长名防止有人（包括未来的自己）
+/// 把它当成 upstream 全量库去读配置。
+/// 旧名兼容：目录里只有 legacy `agent2api.db` 时，`open` 会自动改名接管（见下）。
+pub const FILE_NAME: &str = "agent2api.db -- NOT the upstream db -- .json is in charge -- holds much less (accounts + runtime only).db";
+
+/// 旧版本遗留的库文件名（改名前的 upstream 默认名）。
+const LEGACY_FILE_NAME: &str = "agent2api.db";
 
 static QUERY_CACHE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -258,6 +266,21 @@ impl Db {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)
                     .map_err(|error| format!("创建数据库目录失败: {error}"))?;
+            }
+        }
+        // fork：旧名兼容 —— 目录里只有 legacy `agent2api.db`（改名前版本建的）且
+        // 新名文件不存在时，把旧库改名接管（连带 -wal / -shm），数据零丢失。
+        if path.file_name().and_then(|n| n.to_str()) == Some(FILE_NAME) && !path.exists() {
+            if let Some(parent) = path.parent() {
+                let legacy = parent.join(LEGACY_FILE_NAME);
+                if legacy.exists() {
+                    for suffix in ["", "-wal", "-shm"] {
+                        let _ = std::fs::rename(
+                            parent.join(format!("{LEGACY_FILE_NAME}{suffix}")),
+                            parent.join(format!("{FILE_NAME}{suffix}")),
+                        );
+                    }
+                }
             }
         }
         let conn = Connection::open(path).map_err(|error| format!("打开数据库失败: {error}"))?;
