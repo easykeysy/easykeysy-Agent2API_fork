@@ -417,14 +417,14 @@ jobs:
               while read -r t; do
                 t="${t#*refs/tags/}"; t="${t%^{}}"
                 case "$t" in
-                  "${prefix}${branch}.") n="${t#"${prefix}${branch}."}" ;;
-                  "${prefix}")           n="${t#"${prefix}"}" ;;   # legacy plain form
+                  "${prefix}${branch}."*) n="${t#"${prefix}${branch}."}" ;; # branch-embedded form
+                  "${prefix}"*)          n="${t#"${prefix}"}" ;;            # legacy plain form v<version>-fork.<N>
                   *) continue ;;
                 esac
                 [[ "$n" =~ ^[0-9]+$ ]] || continue
                 (( 10#$n > max )) && max=$((10#$n))
               done < <(printf '%s\n' "$tags")
-              tag="${prefix}${branch}.$((max + 1))"
+              tag="desktop-v${prefix}${branch}.$((max + 1))"
               echo "Auto-derived release tag: $tag (N=$max already consumed for v${version}; N=1 is single-use)"
             fi
           fi
