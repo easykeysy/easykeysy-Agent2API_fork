@@ -374,16 +374,9 @@ pub async fn change_lan_access(app: AppHandle, enabled: bool, panel: bool) -> Re
     let mut created_key = None;
     if enabled && crate::server::config::current().active_api_keys().is_empty() {
         let entry = crate::server::core::api_keys::add(
-            "Default",
-            None,
-            Vec::new(),
-            Vec::new(),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            "Default", None, Vec::new(), Vec::new(), None,
+            // fork: expiry/RPM settable later via PATCH /api/keys/{id}
+            None, None,
         )
         .map_err(|message| format!("auto-creating the gateway key failed: {message}"))?;
         crate::server::logging::log(
@@ -765,11 +758,6 @@ pub async fn import_accounts(app: AppHandle) -> Result<Value, String> {
     let Some(targets) = files.filter(|items| !items.is_empty()) else {
         return Ok(json!({ "canceled": true }));
     };
-    let path = target
-        .into_path()
-        .map_err(|error| format!("文件路径无效: {error}"))?;
-    let text = std::fs::read_to_string(&path)
-        .map_err(|error| format!("Failed to read the file: {error}"))?;
 
     let multi = targets.len() > 1;
     let mut all_accounts: Vec<Value> = Vec::new();
