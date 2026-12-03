@@ -415,7 +415,8 @@ jobs:
               tags=$(git ls-remote --tags origin "${prefix}*") || { echo "::error::git ls-remote failed while deriving the release tag"; exit 1; }
               max=0
               while read -r t; do
-                t="${t#*refs/tags/}"; t="${t%^{}}"
+                t="${t#*refs/tags/}"
+                case "$t" in *'^{}') continue ;; esac   # peeled ref
                 case "$t" in
                   "${prefix}${branch}."*) n="${t#"${prefix}${branch}."}" ;; # branch-embedded form
                   "${prefix}"*)          n="${t#"${prefix}"}" ;;            # legacy plain form v<version>-fork.<N>
@@ -424,7 +425,8 @@ jobs:
                 [[ "$n" =~ ^[0-9]+$ ]] || continue
                 (( 10#$n > max )) && max=$((10#$n))
               done < <(printf '%s\n' "$tags")
-              tag="desktop-v${prefix}${branch}.$((max + 1))"
+              # prefix already carries the leading v: "desktop-" + "v<version>-fork." + <branch> + "." + N
+              tag="desktop-${prefix}${branch}.$((max + 1))"
               echo "Auto-derived release tag: $tag (N=$max already consumed for v${version}; N=1 is single-use)"
             fi
           fi
