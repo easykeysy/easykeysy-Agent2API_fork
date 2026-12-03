@@ -1,8 +1,9 @@
-name: Build desktop binaries (Windows + Linux AppImage)
+name: Build desktop binaries (Windows portable + Linux AppImage)
 
 # Builds Tauri desktop bundles on GitHub-hosted runners, uploads them as
 # workflow artifacts, and (when a release tag is available and release assets
-# are produced) publishes the produced binaries to the GitHub Release for that tag.
+# are produced) publishes the produced binaries to the GitHub Release for that
+# tag via a central `release` job.
 #
 # No local session needed after triggering: runs to completion in GitHub Actions.
 # Artifacts remain downloadable from the run; release assets are attached to the
@@ -11,14 +12,25 @@ name: Build desktop binaries (Windows + Linux AppImage)
 # Frontend assets under desktop-tauri/ui/ (including ui/islands/*) are used as
 # committed; this workflow does not rebuild them.
 #
+# Release-asset naming convention (adopted from easykeysy/traycer_with_no_trace,
+# keeping LAW-17's portable-asset requirement):
+#   agent2api-desktop-windows-x64-portable.exe  - Windows portable executable,
+#                                                 no installer (NSIS installer is
+#                                                 workflow-artifact only)
+#   agent2api-desktop-linux-x86_64.AppImage     - Linux AppImage
+#   SHA256SUMS.txt                              - SHA-256 checksums of both
+# Pattern: <product>-desktop-<os>-<arch>[-portable].<ext>. The version lives in
+# the release tag, not the asset names; the release job cross-checks that the
+# resolved tag carries the version built from desktop-tauri/package.json.
+#
 # Publishing behavior:
-# - push of a tag matching v*  -> builds and uploads produced outputs to that
-#   tag's GitHub Release (created if missing).
-# - workflow_dispatch          -> always uploads workflow artifacts, and
-#   publishes produced outputs to the resolved tag's GitHub Release (created
-#   if missing): `release_tag` when provided, otherwise auto-derived as
-#   v{version}-fork.{N+1} from the highest existing fork tag. Set the
-#   `publish` input to false to skip the release upload (artifacts only).
+# - push of a tag matching v* -> builds and uploads produced outputs to that
+# tag's GitHub Release (created if missing).
+# - workflow_dispatch -> always uploads workflow artifacts, and publishes
+# produced outputs to the resolved tag's GitHub Release (created if missing):
+# `release_tag` when provided, otherwise auto-derived as v{version}-fork.{N+1}
+# from the highest existing fork tag. Set the `publish` input to false to skip
+# the release upload (artifacts only).
 
 on:
   workflow_dispatch:
@@ -26,9 +38,9 @@ on:
       ref:
         description: "Git ref (branch/tag/sha) to build"
         required: false
-        default: "main"
+        default: "english-first"
       release_tag:
-        description: "Optional tag to publish successful binaries to (e.g. v3.5.2). Leave empty to auto-derive v{version}-fork.{N+1}."
+        description: "Optional tag to publish successful binaries to (e.g. v3.6.2-beta.2-fork.1). Leave empty to auto-derive v{version}-fork.{N+1}."
         required: false
         default: ""
       publish:
@@ -56,7 +68,7 @@ env:
 
 jobs:
   windows:
-    name: Windows (NSIS)
+    name: Windows (NSIS build, portable release asset)
     runs-on: windows-latest
     defaults:
       run:
@@ -90,8 +102,8 @@ jobs:
           version=$(node -p "require('./package.json').version")
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Expected NSIS installer (workflow artifact only): Agent2API_${version}_x64-setup.exe"
-          echo "Expected raw exe:       agent2api.exe"
-          echo "Expected release asset (LAW-17 portable): Agent2API_${version}_x64-portable.exe"
+          echo "Expected raw exe: agent2api.exe"
+          echo "Expected release asset (LAW-17 portable, fork naming convention): agent2api-desktop-windows-x64-portable.exe"
 
       - name: Build (NSIS)
         id: build
@@ -137,75 +149,37 @@ jobs:
           cp -f ../build-windows.log ../out/windows/ 2>/dev/null || true
           echo "Collected windows outputs:"; find ../out/windows -type f -maxdepth 4 2>/dev/null | sed 's#^\.\./out/windows/##' || true
 
-      - name: Resolve release tag
-        id: release
-        if: always()
-        shell: bash
-        run: |
-          publish="${{ github.event.inputs.publish || 'true' }}"
-          tag=""
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            tag="${GITHUB_REF_NAME}"
-          elif [[ "$publish" == "true" ]]; then
-            tag="${{ github.event.inputs.release_tag || '' }}"
-            if [[ -z "$tag" ]]; then
-              # No explicit tag: auto-derive v{version}-fork.{N+1} from the
-              # highest existing fork tag so every dispatch lands its binaries
-              # on the Releases page.
-              version=$(node -p "require('./package.json').version")
-              prefix="v${version}-fork."
-              tags=$(git ls-remote --tags origin "v${version}-fork.*") || { echo "::error::git ls-remote failed while deriving the release tag"; exit 1; }
-              max=0
-              while read -r t; do
-                n="${t#"$prefix"}"
-                if [[ "$n" =~ ^[0-9]+$ ]] && (( 10#$n > max )); then
-                  max=$n
-                fi
-              done < <(printf '%s\n' "$tags" | sed 's#.*refs/tags/##' | grep -vF '^{}')
-              tag="${prefix}$((max + 1))"
-              echo "Auto-derived release tag: $tag"
-            fi
-          fi
-          if [[ -n "$tag" && ! "$tag" =~ ^v[0-9A-Za-z.+-]+$ ]]; then
-            echo "::error::Invalid release tag: $tag"
-            exit 1
-          fi
-          if [[ -z "$tag" ]]; then
-            if [[ "$publish" == "true" ]]; then
-              echo "::error::No proper release tag resolved (ref: ${GITHUB_REF}); failing before release-asset preparation."
-              exit 1
-            fi
-            echo "Publishing disabled (publish=false): skipping release upload, artifacts only."
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
-      - name: Prepare release assets
+      - name: Prepare release asset
         if: always()
         shell: bash
         run: |
           set +e
           mkdir -p ../out/release-windows
-          # LAW-17: the Windows release asset must be the portable, out-of-box,
-          # non-installer exe (the raw Tauri binary). The NSIS installer is
-          # never published to the release; it stays in workflow artifacts only.
-          version="${{ steps.expected.outputs.version }}"
-          portable_name="Agent2API_${version}_x64-portable.exe"
-          src=""
+          # LAW-17 + fork naming convention: the Windows release asset must be
+          # the portable, out-of-box, non-installer exe (the raw Tauri binary),
+          # published under the canonical name. The NSIS installer is never
+          # published to the release; it stays in workflow artifacts only.
+          portable_name="agent2api-desktop-windows-x64-portable.exe"
+          srcs=()
           for cand in agent2api.exe Agent2API.exe workbuddy-proxy-desktop.exe; do
-            if [ -f "../out/windows/$cand" ]; then src="$cand"; break; fi
+            if [ -f "../out/windows/$cand" ]; then srcs+=("$cand"); fi
           done
-          if [ -z "$src" ]; then
+          if [ ${#srcs[@]} -eq 0 ]; then
             for f in ../out/windows/*.exe; do
               case "$(basename "$f")" in
                 *-setup.exe) ;; # installer: never published (LAW-17)
-                *) src="$(basename "$f")"; break ;;
+                *) srcs+=("$(basename "$f")") ;;
               esac
             done
           fi
-          if [ -n "$src" ]; then
-            cp -f "../out/windows/$src" "../out/release-windows/${portable_name}"
+          if [ ${#srcs[@]} -ne 1 ]; then
+            echo "Release-asset candidates found: ${#srcs[@]}"
+            find ../out/windows -maxdepth 1 -type f -name '*.exe' 2>/dev/null
+            echo "::error::expected exactly one Windows portable exe (no installer) to rename into ${portable_name}"
+            exit 1
           fi
-          echo "Release assets (windows):"; ls -la ../out/release-windows 2>/dev/null || true
+          cp -f "../out/windows/${srcs[0]}" "../out/release-windows/${portable_name}"
+          echo "Release asset (windows):"; ls -la ../out/release-windows
           if [ ! -f "../out/release-windows/${portable_name}" ]; then
             echo "::error::Build produced no portable exe (expected ${portable_name}). See build-windows.log inside the windows-binaries artifact."
             exit 1
@@ -220,20 +194,17 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      - name: Publish to GitHub Release
-        if: always() && steps.release.outputs.tag != '' && hashFiles('out/release-windows/*') != ''
-        uses: softprops/action-gh-release@v2
+      - name: Upload release asset (canonical name)
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ steps.release.outputs.tag }}
-          name: ${{ steps.release.outputs.tag }}
-          draft: false
-          prerelease: false
-          generate_release_notes: false
-          fail_on_unmatched_files: false
-          files: out/release-windows/*
+          name: windows-release-asset
+          path: out/release-windows
+          if-no-files-found: warn
+          retention-days: 30
 
   linux:
-    name: Linux (AppImage)
+    name: Linux (AppImage build, portable release asset)
     runs-on: ubuntu-22.04
     defaults:
       run:
@@ -282,7 +253,8 @@ jobs:
           version=$(node -p "require('./package.json').version")
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Expected AppImage: Agent2API_${version}_amd64.AppImage"
-          echo "Expected raw exe:  agent2api"
+          echo "Expected raw exe: agent2api"
+          echo "Expected release asset (fork naming convention): agent2api-desktop-linux-x86_64.AppImage"
 
       - name: Build (AppImage)
         id: build
@@ -326,61 +298,35 @@ jobs:
           cp -f ../build-linux.log ../out/linux/ 2>/dev/null || true
           echo "Collected linux outputs:"; find ../out/linux -type f -maxdepth 4 2>/dev/null | sed 's#^\.\./out/linux/##' || true
 
-      - name: Resolve release tag
-        id: release
-        if: always()
-        shell: bash
-        run: |
-          publish="${{ github.event.inputs.publish || 'true' }}"
-          tag=""
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            tag="${GITHUB_REF_NAME}"
-          elif [[ "$publish" == "true" ]]; then
-            tag="${{ github.event.inputs.release_tag || '' }}"
-            if [[ -z "$tag" ]]; then
-              # No explicit tag: auto-derive v{version}-fork.{N+1} from the
-              # highest existing fork tag so every dispatch lands its binaries
-              # on the Releases page.
-              version=$(node -p "require('./package.json').version")
-              prefix="v${version}-fork."
-              tags=$(git ls-remote --tags origin "v${version}-fork.*") || { echo "::error::git ls-remote failed while deriving the release tag"; exit 1; }
-              max=0
-              while read -r t; do
-                n="${t#"$prefix"}"
-                if [[ "$n" =~ ^[0-9]+$ ]] && (( 10#$n > max )); then
-                  max=$n
-                fi
-              done < <(printf '%s\n' "$tags" | sed 's#.*refs/tags/##' | grep -vF '^{}')
-              tag="${prefix}$((max + 1))"
-              echo "Auto-derived release tag: $tag"
-            fi
-          fi
-          if [[ -n "$tag" && ! "$tag" =~ ^v[0-9A-Za-z.+-]+$ ]]; then
-            echo "::error::Invalid release tag: $tag"
-            exit 1
-          fi
-          if [[ -z "$tag" ]]; then
-            if [[ "$publish" == "true" ]]; then
-              echo "::error::No proper release tag resolved (ref: ${GITHUB_REF}); failing before release-asset preparation."
-              exit 1
-            fi
-            echo "Publishing disabled (publish=false): skipping release upload, artifacts only."
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
-      - name: Prepare release assets
+      - name: Prepare release asset
         if: always()
         shell: bash
         run: |
           set +e
           mkdir -p ../out/release-linux
-          find ../out/linux -type f \( -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage.tar.gz*' -o -name '*.sig' \) -exec cp -f {} ../out/release-linux/ \; 2>/dev/null || true
-          if [ -z "$(ls -A ../out/release-linux 2>/dev/null)" ]; then
-            find ../out/linux -maxdepth 1 -type f -perm -111 \( -name 'agent2api*' -o -name 'workbuddy*' \) -exec cp -f {} ../out/release-linux/ \; 2>/dev/null || true
+          # Fork naming convention + traycer-style guard: publish exactly ONE
+          # product AppImage under the canonical name. AppImage tooling
+          # (linuxdeploy, appimage*, runtime-*) is never a release asset.
+          canonical="agent2api-desktop-linux-x86_64.AppImage"
+          version="${{ steps.expected.outputs.version }}"
+          src=""
+          if [ -f "../out/linux/Agent2API_${version}_amd64.AppImage" ]; then
+            src="../out/linux/Agent2API_${version}_amd64.AppImage"
+          else
+            cands=$(find ../out/linux -type f -name '*.AppImage' ! -name 'linuxdeploy*' ! -name 'appimage*' ! -name 'runtime-*' 2>/dev/null)
+            count=$(printf '%s\n' "$cands" | grep -c . || true)
+            if [ "$count" -ne 1 ]; then
+              echo "Product-AppImage candidates found: ${count}"
+              printf '%s\n' "$cands"
+              echo "::error::expected exactly one Linux AppImage to rename into ${canonical}"
+              exit 1
+            fi
+            src="$cands"
           fi
-          echo "Release assets (linux):"; ls -la ../out/release-linux 2>/dev/null || true
-          if [ -z "$(ls -A ../out/release-linux 2>/dev/null)" ]; then
-            echo "::error::Build produced no release assets (expected Agent2API_${{ steps.expected.outputs.version }}_amd64.AppImage). See build-linux.log inside the linux-binaries artifact."
+          cp -f "$src" "../out/release-linux/${canonical}"
+          echo "Release asset (linux):"; ls -la ../out/release-linux
+          if [ ! -f "../out/release-linux/${canonical}" ]; then
+            echo "::error::Build produced no release asset (expected ${canonical}). See build-linux.log inside the linux-binaries artifact."
             exit 1
           fi
 
@@ -393,14 +339,134 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      - name: Publish to GitHub Release
-        if: always() && steps.release.outputs.tag != '' && hashFiles('out/release-linux/*') != ''
-        uses: softprops/action-gh-release@v2
+      - name: Upload release asset (canonical name)
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ steps.release.outputs.tag }}
-          name: ${{ steps.release.outputs.tag }}
-          draft: false
-          prerelease: false
-          generate_release_notes: false
-          fail_on_unmatched_files: false
-          files: out/release-linux/*
+          name: linux-release-asset
+          path: out/release-linux
+          if-no-files-found: warn
+          retention-days: 30
+
+  release:
+    name: Publish release (portable exe + AppImage + SHA256SUMS)
+    needs: [windows, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout (for the version cross-check)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.ref || github.ref }}
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Resolve release tag (version cross-check)
+        id: release
+        run: |
+          set -euo pipefail
+          publish="${{ github.event.inputs.publish || 'true' }}"
+          tag=""
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            tag="${GITHUB_REF_NAME}"
+          elif [[ "$publish" == "true" ]]; then
+            tag="${{ github.event.inputs.release_tag || '' }}"
+            if [[ -z "$tag" ]]; then
+              # No explicit tag: auto-derive v{version}-fork.{N+1} from the
+              # highest existing fork tag so every dispatch lands its binaries
+              # on the Releases page.
+              version=$(node -p "require('./desktop-tauri/package.json').version")
+              prefix="v${version}-fork."
+              tags=$(git ls-remote --tags origin "${prefix}*") || { echo "::error::git ls-remote failed while deriving the release tag"; exit 1; }
+              max=0
+              while read -r t; do
+                n="${t#"$prefix"}"
+                if [[ "$n" =~ ^[0-9]+$ ]] && (( 10#$n > max )); then
+                  max=$n
+                fi
+              done < <(printf '%s\n' "$tags" | sed 's#.*refs/tags/##' | grep -vF '^{}')
+              tag="${prefix}$((max + 1))"
+              echo "Auto-derived release tag: $tag"
+            fi
+          fi
+          if [[ -z "$tag" ]]; then
+            echo "::error::No proper release tag resolved (ref: ${GITHUB_REF}); refusing to publish without one."
+            exit 1
+          fi
+          if [[ ! "$tag" =~ ^(desktop-)?v[0-9A-Za-z.+-]+$ ]]; then
+            echo "::error::Invalid release tag: $tag"
+            exit 1
+          fi
+          # Version cross-check guard: the release tag must carry the version
+          # that was actually built (same rule traycer_with_no_trace applies).
+          version=$(node -p "require('./desktop-tauri/package.json').version")
+          case "$tag" in
+            *"$version"*) ;;
+            *) echo "::error::release tag '$tag' does not carry the built version '$version'"; exit 1 ;;
+          esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Collect and checksum the artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          exe="artifacts/windows-release-asset/agent2api-desktop-windows-x64-portable.exe"
+          appimage="artifacts/linux-release-asset/agent2api-desktop-linux-x86_64.AppImage"
+          for f in "$exe" "$appimage"; do
+            if [ ! -f "$f" ]; then
+              echo "::error::expected one Windows portable .exe and one Linux .AppImage release asset (missing $(basename "$f"))"
+              find artifacts -type f
+              exit 1
+            fi
+          done
+          cp "$exe" "$appimage" dist/
+          cd dist
+          sha256sum -- "$(basename "$exe")" "$(basename "$appimage")" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          ls -la
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          VERSION: ${{ steps.release.outputs.version }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          notes=$(cat <<-'NOTES'
+            Community fork build of the upstream Agent2API desktop app at commit ${SHA}
+            (easykeysy/easykeysy-Agent2API_fork): kv.json is in charge of config; the
+            database keeps its descriptive fork name and holds accounts + runtime only.
+
+            Tag ${TAG} carries the built version ${VERSION}.
+
+            Artifacts (unsigned):
+
+            - agent2api-desktop-windows-x64-portable.exe - Windows portable executable, no installer
+
+            - agent2api-desktop-linux-x86_64.AppImage - Linux AppImage
+
+            - SHA256SUMS.txt - SHA-256 checksums of both
+
+            Not built or signed by the upstream project.
+          NOTES
+          )
+          notes="${notes//\${SHA}/${SHA}}"
+          notes="${notes//\${TAG}/${TAG}}"
+          notes="${notes//\${VERSION}/${VERSION}}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$SHA" \
+              --title "Agent2API ${VERSION} - portable fork build (${TAG})" \
+              --notes "$notes"
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
