@@ -160,25 +160,32 @@ jobs:
           # published under the canonical name. The NSIS installer is never
           # published to the release; it stays in workflow artifacts only.
           portable_name="agent2api-desktop-windows-x64-portable.exe"
-          srcs=()
+          src=""
+          # Preferred order, first match wins. Windows filesystems are
+          # case-insensitive, so every candidate must be tried only until the
+          # first hit (checking all of them would double-count the same file,
+          # e.g. agent2api.exe matching Agent2API.exe too).
           for cand in agent2api.exe Agent2API.exe workbuddy-proxy-desktop.exe; do
-            if [ -f "../out/windows/$cand" ]; then srcs+=("$cand"); fi
+            if [ -f "../out/windows/$cand" ]; then src="$cand"; break; fi
           done
-          if [ ${#srcs[@]} -eq 0 ]; then
-            for f in ../out/windows/*.exe; do
-              case "$(basename "$f")" in
-                *-setup.exe) ;; # installer: never published (LAW-17)
-                *) srcs+=("$(basename "$f")") ;;
-              esac
-            done
+          if [ -z "$src" ]; then
+            # Fallback scan: exactly one distinct product exe may remain after
+            # excluding the NSIS installer (LAW-17) and the agent2api-server
+            # sidecar binary. Case-insensitive dedupe (Windows FS).
+            mapfile -t cands < <(find ../out/windows -maxdepth 1 -type f -name '*.exe' 2>/dev/null | while read -r f; do
+              b=$(basename "$f")
+              case "$b" in *-setup.exe|agent2api-server*) continue ;; esac
+              echo "${b,,}"
+            done | sort -u)
+            if [ ${#cands[@]} -ne 1 ]; then
+              echo "Product-exe candidates found after exclusions: ${#cands[@]}"
+              printf '%s\n' "${cands[@]:-none}"
+              echo "::error::expected exactly one Windows portable exe (no installer) to rename into ${portable_name}"
+              exit 1
+            fi
+            src="${cands[0]}"
           fi
-          if [ ${#srcs[@]} -ne 1 ]; then
-            echo "Release-asset candidates found: ${#srcs[@]}"
-            find ../out/windows -maxdepth 1 -type f -name '*.exe' 2>/dev/null
-            echo "::error::expected exactly one Windows portable exe (no installer) to rename into ${portable_name}"
-            exit 1
-          fi
-          cp -f "../out/windows/${srcs[0]}" "../out/release-windows/${portable_name}"
+          cp -f "../out/windows/${src}" "../out/release-windows/${portable_name}"
           echo "Release asset (windows):"; ls -la ../out/release-windows
           if [ ! -f "../out/release-windows/${portable_name}" ]; then
             echo "::error::Build produced no portable exe (expected ${portable_name}). See build-windows.log inside the windows-binaries artifact."
@@ -310,18 +317,22 @@ jobs:
           canonical="agent2api-desktop-linux-x86_64.AppImage"
           version="${{ steps.expected.outputs.version }}"
           src=""
-          if [ -f "../out/linux/Agent2API_${version}_amd64.AppImage" ]; then
-            src="../out/linux/Agent2API_${version}_amd64.AppImage"
+          # Prefer the exact Tauri product name anywhere under out/linux; it is
+          # often collected twice (bundle/ and bundle/appimage/), so fall back
+          # to dedupe-by-basename instead of counting raw paths.
+          exact=$(find ../out/linux -type f -name "Agent2API_${version}_amd64.AppImage" 2>/dev/null | head -n 1)
+          if [ -n "$exact" ]; then
+            src="$exact"
           else
-            cands=$(find ../out/linux -type f -name '*.AppImage' ! -name 'linuxdeploy*' ! -name 'appimage*' ! -name 'runtime-*' 2>/dev/null)
+            cands=$(find ../out/linux -type f -name '*.AppImage' ! -name 'linuxdeploy*' ! -name 'appimage*' ! -name 'runtime-*' 2>/dev/null | while read -r f; do basename "$f"; done | sort -u)
             count=$(printf '%s\n' "$cands" | grep -c . || true)
             if [ "$count" -ne 1 ]; then
-              echo "Product-AppImage candidates found: ${count}"
+              echo "Product-AppImage candidates found (unique basenames): ${count}"
               printf '%s\n' "$cands"
               echo "::error::expected exactly one Linux AppImage to rename into ${canonical}"
               exit 1
             fi
-            src="$cands"
+            src=$(find ../out/linux -type f -name "$cands" 2>/dev/null | head -n 1)
           fi
           cp -f "$src" "../out/release-linux/${canonical}"
           echo "Release asset (linux):"; ls -la ../out/release-linux
