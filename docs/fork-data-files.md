@@ -73,7 +73,41 @@ A **read-only directory** now sits on the name. Any attempt to create a *file* n
 
 ---
 
-## 4. Quick facts
+## 4. The port contest: 3065 is A2A's, ignore every other port Karing lists
+
+The gateway serves the **inherited upstream port: `3065`** (panel and API on
+the same port — `http://127.0.0.1:3065/` and `/v1`). This is the one port to
+remember; it is not expected to change.
+
+If you also run the Karing proxy manager, its settings screen lists a slew of
+ports (`mixed_port` 3067, `mixed_direct_port`, `mixed_forword_port`,
+`control_port` 3057, `cluster_port` 3050, `html_board_port` 3072).
+**Ignore all of them except one**: the only port that ever competes with A2A
+is Karing's `mixed_direct_port`. When that is set to 3065, Karing holds the
+port and A2A cannot start.
+
+How to resolve the contest (either works):
+
+1. **Recommended — one-time setting in Karing:** change Karing's
+   `mixed_direct_port` to any free port (e.g. 3075). It is a secondary
+   "direct mode" listener; Karing's actual proxy port (`mixed_port` 3067 —
+   which A2A's proxy pool references) is a different port and stays
+   untouched. After that, A2A and Karing coexist permanently with zero
+   arbitration.
+2. **Take turns:** leave Karing as-is and simply don't run both at once.
+   Whoever arrives second loses 3065.
+
+Symptom worth knowing: if 3065 is already held when A2A starts, A2A fails
+fast and any client still polling (e.g. a media player pointed at the
+gateway) sees the "local gateway is exiting, cannot process requests" error. That message means **the port was lost — not that
+your data is broken.** Free the port and start A2A again; the seeded data
+comes up unchanged.
+
+Note for anyone reading A2A's restored proxy pool: its `karing` entry points
+at `127.0.0.1:3067` — that is Karing's real proxy port, **not** the contest
+port. Do not confuse the two.
+
+## 5. Quick facts
 
 - Config directory: `%USERPROFILE%\.agent2api` (desktop install), or `AGENT2API_PROXY_HOME` when set.
 - `kv.json` wins over db rows for non-reserved config; db remains the store for accounts + runtime + the reserved allowlist.
