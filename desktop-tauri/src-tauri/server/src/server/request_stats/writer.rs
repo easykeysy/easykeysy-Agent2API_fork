@@ -91,6 +91,12 @@ impl RequestStats {
                     .transpose()?
                     .unwrap_or(false);
                 tx.commit()?;
+                // fork: bodies live on the file side; after the ledger trim, sweep orphans in passing (same beat, one directory read).
+                if maintain {
+                    if let Ok(ids) = sql::raw_ids(conn) {
+                        super::raw_file::sweep(&std::collections::HashSet::from_iter(ids));
+                    }
+                }
                 Ok((row_id, key_usage_inserted))
             })
         };

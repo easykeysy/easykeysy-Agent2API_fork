@@ -109,7 +109,7 @@ async fn open_inner(params: &Value, body: Option<RequestBody>, pinned: Option<re
         || !url.username().is_empty()
         || url.password().is_some()
     {
-        return Err(error("脚本请求只允许不含账号信息的 HTTP 地址"));
+        return Err(error("脚本请求只允许不含账号信息的 HTTP Address"));
     }
     let client = match pinned {
         Some(client) => client,

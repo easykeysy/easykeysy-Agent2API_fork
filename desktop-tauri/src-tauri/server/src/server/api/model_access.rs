@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 
 use crate::server::config;
 use crate::server::core::api_keys;
+use crate::server::core::key_governance;
 use crate::server::core::key_scope::KeyScope;
 use crate::server::core::key_usage::{self, KeyUsageLease};
 use crate::server::errors::GatewayError;
@@ -63,12 +64,44 @@ pub fn authenticate(headers: &HeaderMap, client: &str) -> Result<ModelAccess, Ga
     })
 }
 
-/// 真实模型调用入口的鉴权：除校验 Key 有效外，同时核对并预占该 Key 的用量限额。
+/// 真实模型调用入口的鉴权：除校验 Key 有效外，同时核对并预占该 Key 的用量限额
+/// （upstream 的 `key_usage` 租约：请求/Token 配额），再跑 fork 的 key_governance
+/// 两道闸（到期 + RPM，见 `core::key_governance` 模块头 —— 不做请求/Token 计数，
+/// 避免与租约双重扣减）。
 /// 只读查询（`/v1/models`、`count_tokens`、管理面探测）应继续使用 [`authenticate`]。
 pub fn authenticate_call(headers: &HeaderMap, client: &str) -> Result<ModelAccess, GatewayError> {
     let mut access = authenticate(headers, client)?;
     access.usage_lease = check_usage_limit(access.scope.as_ref())?;
+    if let Some(entry) = governable_entry(headers) {
+        if let Err(reason) = key_governance::admit_request(&entry, true) {
+            let (status, code, message, retry_after) = key_governance::deny_to_http(&reason);
+            let mut err = GatewayError::with_status(status as i32, message).with_code(code);
+            if let Some(secs) = retry_after {
+                err = err.with_retry_after_seconds(secs);
+            }
+            return Err(err);
+        }
+    }
     Ok(access)
+}
+
+/// fork 接线：从当前配置里找与请求 Key 匹配的可治理记录（env Key 不参与治理）。
+fn governable_entry(headers: &HeaderMap) -> Option<api_keys::ApiKeyEntry> {
+    let presented = if let Some(value) = headers.get("x-api-key") {
+        value.to_str().ok()
+    } else {
+        headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .map(crate::server::http::strip_bearer_prefix)
+    }?;
+    let key = presented.trim();
+    if key.is_empty() || config::parse::env_api_key_value().as_deref() == Some(key) {
+        return None;
+    }
+    api_keys::entries_from(config::current().raw())
+        .into_iter()
+        .find(|entry| entry.is_usable() && entry.key == key)
 }
 
 pub fn check_usage_limit(scope: Option<&KeyScope>) -> Result<Option<std::sync::Arc<KeyUsageLease>>, GatewayError> {

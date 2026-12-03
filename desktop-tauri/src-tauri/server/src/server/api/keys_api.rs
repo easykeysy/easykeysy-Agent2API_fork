@@ -254,7 +254,10 @@ pub async fn create_key(State(state): State<ServerState>, body: Bytes) -> Respon
         Ok(value) => value.flatten(),
         Err(response) => return response,
     };
-    match api_keys::add(name, key, allowed_providers, allowed_models, usage_limit) {
+    // fork 接线：创建时可带到期时间（毫秒时间戳）与 RPM 上限（key_governance 运行期检查）
+    let expires_at = object.get("expiresAt").and_then(Value::as_i64);
+    let rpm_limit = object.get("rpmLimit").and_then(Value::as_u64);
+    match api_keys::add(name, key, allowed_providers, allowed_models, usage_limit, expires_at, rpm_limit) {
         Ok(entry) => {
             logging::log_with_level("[Config]", &format!("✅ 新增 API Key「{}」，客户端需带 Authorization: Bearer <key>", entry.name), "info");
             let mut payload = list_json(&state);
@@ -295,13 +298,24 @@ pub async fn update_key(State(state): State<ServerState>, Path(id): Path<String>
         Ok(value) => value,
         Err(response) => return response,
     };
+    // fork 接线：三态更新到期时间 / RPM（键缺失 = 不动，同 usageLimit 的三态语义）
+    let expires_at = match object.get("expiresAt") {
+        Some(Value::Null) => Some(None),
+        Some(v) => v.as_i64().map(|ms| Some(ms)),
+        None => None,
+    };
+    let rpm_limit = match object.get("rpmLimit") {
+        Some(Value::Null) => Some(None),
+        Some(v) => v.as_u64().map(|limit| Some(limit)),
+        None => None,
+    };
     if let Some(false) = enabled {
         // 停用受与删除同一道约束：它同样会让「启用的 Key」归零
         if let Err(response) = guard_last_active_key(&api_keys::list(), &id, "停用") {
             return response;
         }
     }
-    match api_keys::update(&id, name, enabled, allowed_providers, allowed_models, usage_limit) {
+    match api_keys::update(&id, name, enabled, allowed_providers, allowed_models, usage_limit, expires_at, rpm_limit) {
         Ok(entry) => {
             logging::log_with_level(
                 "[Config]",

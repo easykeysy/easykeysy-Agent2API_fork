@@ -102,6 +102,10 @@ pub struct ApiKeyEntry {
     pub allowed_models: Vec<String>,
     /// 用量限制（Token 用量或请求次数二选一，支持日/周/月/累计上限）；`None` = 不限制
     pub usage_limit: Option<KeyUsageLimit>,
+    /// fork 接线：到期时间（毫秒时间戳，UTC）；`None` = 永不过期（key_governance 检查）
+    pub expires_at: Option<i64>,
+    /// fork 接线：每分钟请求上限（RPM，滑动窗口）；`None` = 不限制（key_governance 检查）
+    pub rpm_limit: Option<u64>,
     /// 这条记录的 `key` **解不开**（密钥文件被删/被换），处于降级态。
     ///
     /// 为 true 时 `key` 里放的是**原样的密文信封**（不是明文）：
@@ -251,6 +255,8 @@ impl ApiKeyEntry {
             allowed_providers: string_list(value.get("allowedProviders")),
             allowed_models: string_list(value.get("allowedModels")),
             usage_limit: KeyUsageLimit::from_value(value.get("usageLimit")),
+            expires_at: value.get("expiresAt").and_then(Value::as_i64),
+            rpm_limit: value.get("rpmLimit").and_then(Value::as_u64),
             key_unreadable,
         })
     }
@@ -284,6 +290,8 @@ impl ApiKeyEntry {
             "allowedProviders": list_value(&self.allowed_providers),
             "allowedModels": list_value(&self.allowed_models),
             "usageLimit": self.usage_limit.as_ref().map(KeyUsageLimit::to_value).unwrap_or(Value::Null),
+            "expiresAt": self.expires_at,
+            "rpmLimit": self.rpm_limit,
         }))
     }
 
@@ -303,6 +311,8 @@ impl ApiKeyEntry {
             "allowedProviders": list_value(&self.allowed_providers),
             "allowedModels": list_value(&self.allowed_models),
             "usageLimit": self.usage_limit.as_ref().map(KeyUsageLimit::to_value).unwrap_or(Value::Null),
+            "expiresAt": self.expires_at,
+            "rpmLimit": self.rpm_limit,
         })
     }
 }
@@ -409,6 +419,8 @@ fn legacy_entry_from_str(stored: &str) -> Option<ApiKeyEntry> {
         allowed_providers: Vec::new(),
         allowed_models: Vec::new(),
         usage_limit: None,
+        expires_at: None,
+        rpm_limit: None,
         key_unreadable,
     })
 }
@@ -655,6 +667,9 @@ pub fn add(
     allowed_providers: Vec<String>,
     allowed_models: Vec<String>,
     usage_limit: Option<KeyUsageLimit>,
+    // fork 接线：到期时间与 RPM 上限随记录一起建（key_governance 运行期检查）
+    expires_at: Option<i64>,
+    rpm_limit: Option<u64>,
 ) -> Result<ApiKeyEntry, String> {
     let mut entries = list();
     let key = match key.map(str::trim).filter(|k| !k.is_empty()) {
@@ -679,6 +694,8 @@ pub fn add(
         allowed_providers,
         allowed_models,
         usage_limit: usage_limit.filter(KeyUsageLimit::is_active),
+        expires_at,
+        rpm_limit,
         // 刚生成的 Key 当然是明文可读的，与降级态无关
         key_unreadable: false,
     };
@@ -703,6 +720,9 @@ pub fn update(
     allowed_providers: Option<Vec<String>>,
     allowed_models: Option<Vec<String>>,
     usage_limit: Option<Option<KeyUsageLimit>>,
+    // fork 接线：部分更新到期时间 / RPM（`None` = 不动）
+    expires_at: Option<Option<i64>>,
+    rpm_limit: Option<Option<u64>>,
 ) -> Result<ApiKeyEntry, String> {
     let mut entries = list();
     let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) else {
@@ -722,6 +742,12 @@ pub fn update(
     }
     if let Some(limit) = usage_limit {
         entry.usage_limit = limit.filter(KeyUsageLimit::is_active);
+    }
+    if let Some(value) = expires_at {
+        entry.expires_at = value;
+    }
+    if let Some(value) = rpm_limit {
+        entry.rpm_limit = value;
     }
     let updated = entry.clone();
     save(&entries)?;
