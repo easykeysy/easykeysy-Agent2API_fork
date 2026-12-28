@@ -1,0 +1,53 @@
+import * as React from 'react'
+import { Button, cn } from '@ui'
+import { t } from '../i18n'
+import { RouteIcon } from './routing-ui'
+import { RoutingCanvasEdges } from './routing-canvas-edges'
+
+/**
+ * 配置画布的外壳。
+ *
+ * `plain` = 特殊请求路由那一版：去掉点阵底、把画布压到 --rail-bg。
+ * 点阵只用于账号路由的连线与流转，特殊路由只有规则列表。
+ */
+export function RoutingConfigShell({ plain = false, children }: { plain?: boolean; children: React.ReactNode }) {
+  const root = React.useRef<HTMLDivElement>(null)
+  return <div className={cn('routing-config-shell', plain && 'is-plain')} ref={root}>
+    <RoutingCanvasEdges root={root} />
+    {children}
+  </div>
+}
+
+export function RoutingCanvasLayout({ title, children, groups, note, globalAccounts = false }: {
+  title: string; children: React.ReactNode; groups: React.ReactNode; note: string; globalAccounts?: boolean
+}) {
+  return <div className='routing-canvas'>
+    <section className='routing-config-column'>
+      <div className='routing-column-head'><RouteIcon name='route' size={14} /><b>{t('路由配置')}</b><span>{title}</span></div>
+      {children}
+      <p className='routing-canvas-note'><RouteIcon name='info' size={13} /><span>{note}</span></p>
+    </section>
+    {groups}
+    <div className='routing-canvas-legend'><span><i />{globalAccounts ? t('Lines indicate account groups with enabled accounts') : t('Lines indicate participation in this route')}</span>
+      <span><svg width={22} height={8} aria-hidden='true'><path d='M 0 4 H 22' /></svg>{t('Moving: requests in flight')}</span>
+      <span>{globalAccounts ? t('Account status applies immediately; routing settings apply after saving') : t('Changes affect real requests only after saving')}</span></div>
+  </div>
+}
+
+export function RoutingRefreshError({ error, onRetry }: { error: string; onRetry(): void }) {
+  return error ? <div className='routing-page-error' role='alert'>
+    <RouteIcon name='info' /><span>{t('Live status could not be refreshed. Showing the last retrieved results: {error}', { error })}</span>
+    <Button variant='ghost' size='sm' onClick={onRetry}>{t('Retry')}</Button>
+  </div> : null
+}
+
+export function RoutingDraftFooter({ dirty, inherited, busy, disabled, error, onDiscard, onSave }: {
+  dirty: boolean; inherited?: boolean; busy: boolean; disabled: boolean; error?: string; onDiscard(): void; onSave(): void
+}) {
+  return <footer className={cn('routing-config-draft', dirty && 'is-dirty')}>
+    {error ? <p className='routing-config-error' role='alert'>{error}</p> : null}
+    <span className='routing-draft-state'>{dirty ? t('There are unsaved changes') : inherited ? t('Inherit global') : t('Saved')}</span>
+    <div className='right'><Button variant='outline' size='sm' disabled={!dirty || disabled} onClick={onDiscard}>{t('Discard changes')}</Button>
+      <Button size='sm' disabled={!dirty || disabled} onClick={onSave}>{busy ? t('Saving…') : t('Save route')}</Button></div>
+  </footer>
+}

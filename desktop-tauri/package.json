@@ -1,0 +1,16 @@
+{
+  "name": "agent2api-desktop-tauri",
+  "version": "3.7.7",
+  "private": true,
+  "description": "Agent2API Desktop app — AI Routing gateway and Agent client takeover (Tauri)",
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "dev": "tauri dev --config src-tauri/tauri.dev.conf.json",
+    "build": "tauri build",
+    "build:fast": "tauri build -- --profile release-fast",
+    "icon": "tauri icon src-tauri/icons/source.png"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

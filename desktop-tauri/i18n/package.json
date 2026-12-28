@@ -1,0 +1,16 @@
+{
+  "name": "agent2api-i18n",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Agent2API Frontend i18n dictionary toolchain—— Scan the source for Chinese keys (scan.mjs) and compile them into runtime dictionaries (build.mjs)",
+  "scripts": {
+    "scan": "node scan.mjs",
+    "scan:check": "node scan.mjs --check",
+    "check": "node check.mjs",
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "opencc-js": "^1.0.5"
+  }
+}
